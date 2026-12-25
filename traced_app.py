@@ -1,46 +1,79 @@
-from langchain_openai import ChatOpenAI
+"""Three-prompt LangChain observability demo. No tracing decorators required."""
+import os
+import sys
+import time
+from dotenv import load_dotenv
 
-# Step 1: Initialize OpenAI model
-llm = ChatOpenAI(
-    model="gpt-4o-mini",
-    temperature=0
-)
+# Load local settings before importing/constructing LangChain integrations.
+load_dotenv()
 
-# Step 2: Define three different prompts
-prompts = [
-    "What is Python? Explain in 2 sentences.",
 
-    "Explain LangChain with a simple real-world example.",
+def preflight():
+    """Validate local tracing configuration without printing credentials."""
+    required = ("OPENAI_API_KEY", "LANGCHAIN_API_KEY", "LANGCHAIN_PROJECT")
+    missing = [key for key in required if not os.getenv(key) or os.getenv(key, "").startswith("replace_with")]
+    if missing:
+        raise RuntimeError("Missing/placeholder environment settings: " + ", ".join(missing))
 
-    "Explain how LangChain and LangSmith work together. "
-    "Include their differences, benefits, and a practical example."
-]
+    if os.getenv("LANGCHAIN_TRACING_V2", "").lower() != "true":
+        raise RuntimeError("LANGCHAIN_TRACING_V2 must be true")
+    if os.getenv("LANGSMITH_TRACING", "").lower() != "true":
+        raise RuntimeError("LANGSMITH_TRACING must be true")
+    if os.getenv("LANGSMITH_API_KEY") != os.getenv("LANGCHAIN_API_KEY"):
+        raise RuntimeError("LANGSMITH_API_KEY and LANGCHAIN_API_KEY must match")
+    if os.getenv("LANGSMITH_PROJECT") != os.getenv("LANGCHAIN_PROJECT"):
+        raise RuntimeError("LANGSMITH_PROJECT and LANGCHAIN_PROJECT must match")
+    if os.getenv("LANGCHAIN_PROJECT", "").lower() == "default":
+        raise RuntimeError("Use a custom LANGCHAIN_PROJECT name")
 
-# Step 3: Send prompts to the AI model
-for index, prompt in enumerate(prompts, start=1):
+    print("[PASS] Local tracing configuration enabled")
+    print("[PASS] OpenAI and LangSmith keys present (values hidden)")
+    print("[PASS] Project:", os.environ["LANGCHAIN_PROJECT"])
+    print("[NOTE] Local checks do not prove remote trace delivery.")
 
-    print(f"\n========== PROMPT {index} ==========")
 
-    print("Question:", prompt)
+def main():
+    preflight()
+    if "--check" in sys.argv:
+        return
 
+    # LangChain automatically traces these invocations when tracing is enabled.
+    from langchain_openai import ChatOpenAI
+    from langsmith import Client
+
+    model = ChatOpenAI(model="gpt-4o-mini", temperature=0, max_tokens=900)
+    prompts = [
+        ("short_factual", "What is the capital of Japan? Answer in one sentence."),
+        ("medium_reasoning", "A team has 120 tasks. It completes 25% on Monday and 30% of the remaining tasks on Tuesday. How many tasks remain? Show each calculation briefly."),
+        ("long_generation", "Write a practical 600-word beginner guide to LangChain observability. Include setup, tracing, prompt inspection, token accounting, latency diagnosis, and five troubleshooting tips."),
+    ]
+
+    print("\nRunning three prompts...\n")
+    for label, prompt in prompts:
+        start = time.perf_counter()
+        try:
+            response = model.invoke(prompt, config={"run_name": label, "tags": [label]})
+        except Exception as exc:
+            print(f"[{label}] FAILED: {type(exc).__name__}: {exc}")
+            continue
+        elapsed = time.perf_counter() - start
+        usage = response.usage_metadata or {}
+        print(f"=== {label} ===")
+        print("Prompt:", prompt)
+        print("Response:\n", response.content)
+        print(f"Elapsed (local): {elapsed:.2f}s")
+        print("Input tokens:", usage.get("input_tokens", "not reported"))
+        print("Output tokens:", usage.get("output_tokens", "not reported"))
+        print("Total tokens:", usage.get("total_tokens", "not reported"))
+        print()
+
+    # Allow background trace submissions to finish before the process exits.
     try:
-        # Call the AI model through LangChain
-        response = llm.invoke(prompt)
+        Client().flush()
+        print("[PASS] Trace flush requested. Inspect LangSmith for delivery.")
+    except Exception as exc:
+        print(f"[WARN] Trace flush could not be confirmed: {exc}")
 
-        # Print AI response
-        print("\nAI Answer:")
-        print(response.content)
 
-        # Display token usage if available
-        usage = response.usage_metadata
-
-        if usage:
-            print("\nToken Usage:")
-            print("Input Tokens:", usage.get("input_tokens"))
-            print("Output Tokens:", usage.get("output_tokens"))
-            print("Total Tokens:", usage.get("total_tokens"))
-
-    except Exception as error:
-        print("Error:", error)
-
-print("\nAll prompts processed!")
+if __name__ == "__main__":
+    main()
