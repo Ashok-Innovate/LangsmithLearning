@@ -31,3 +31,4 @@
     # OPTIONAL: extra document loaders (uncomment if you need them)
     # pypdf        # load PDF files with PyPDFLoader
     # ----------------------------------------------------------------------
+    python-dotenv
